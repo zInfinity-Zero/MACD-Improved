@@ -1,0 +1,108 @@
+//@version=6
+
+// =============================
+
+strategy("AlgoWars 2025 - Dynamic Equity MACD Strategy", 
+     overlay=false,           
+     pyramiding=0,            
+     initial_capital=100000,  
+     currency=currency.USD,   
+     slippage=1,              
+     process_orders_on_close=true)  
+
+startT = timestamp(2000, 1, 1, 0, 0)
+endT = timestamp(2025, 11, 1, 0, 0)
+inRange = time >= startT and time <= endT  
+
+// =====================================================
+
+
+// === Parameters ===
+emaLen   = 200
+rsiLen   = 14
+atrLen   = 14
+
+basePct     = 0.80       // 80% base equity
+adjPctMin   = 0.06       // 6%
+adjPctMax   = 0.10       // 10%
+
+// === 1H MACD from higher timeframe ===
+macdSource = request.security(syminfo.tickerid, "60", close)
+[macdLine, sigLine, _] = ta.macd(macdSource, 12, 26, 9)
+
+// === MACD signals ===
+bullCross = ta.crossover(macdLine, sigLine)
+bearCross = ta.crossunder(macdLine, sigLine)
+
+// === Indicators on current timeframe ===
+ema200 = ta.ema(close, emaLen)
+rsiVal = ta.rsi(close, rsiLen)
+atrVal = ta.atr(atrLen)
+
+// === Dynamic RSI adjustment (linear) ===
+float adjPct = 0.0
+if rsiVal > 65
+    adjPct := adjPctMin + (adjPctMax - adjPctMin) * math.min((rsiVal - 65)/10, 1)
+else if rsiVal < 35
+    adjPct := - (adjPctMin + (adjPctMax - adjPctMin) * math.min((35 - rsiVal)/10, 1))
+else
+    adjPct := 0.0
+
+// EMA adjustment
+if close > ema200
+    adjPct += adjPctMin   // small boost for bullish EMA
+else
+    adjPct -= adjPctMin   // small reduction if below EMA
+
+// Final lot % of equity
+lotPct = basePct + adjPct
+lotPct := math.max(lotPct, 0.1)  // at least 10% of equity
+
+// Convert equity % → token quantity
+positionQty = strategy.equity * lotPct / close
+
+// Risk management
+stopLoss  = 2 * atrVal
+takeProfit = 3 * atrVal
+
+// === Entry Logic ===
+if inRange
+    // --- LONG ENTRY ---
+    if bullCross and strategy.position_size <= 0
+        if strategy.position_size < 0
+            strategy.close("Short")
+        strategy.entry("Long", strategy.long, qty=positionQty)
+        strategy.exit("Long TP/SL", "Long", stop=close - stopLoss, limit=close + takeProfit)
+
+    // --- SHORT ENTRY ---
+    if bearCross and strategy.position_size >= 0
+        if strategy.position_size > 0
+            strategy.close("Long")
+        strategy.entry("Short", strategy.short, qty=positionQty)
+        strategy.exit("Short TP/SL", "Short", stop=close + stopLoss, limit=close - takeProfit)
+
+// === Debug plots ===
+plot(macdLine, "MACD (1H)", color=color.new(color.teal, 0))
+plot(sigLine,  "Signal (1H)", color=color.new(color.orange, 0))
+plot(ema200,   "EMA200", color=color.new(color.yellow, 0))
+plot(rsiVal,   "RSI", color=color.new(color.blue, 0))
+plot(positionQty, "Position Qty", color=color.new(color.red, 0))
+plot(lotPct*100, "Lot % of Equity", color=color.new(color.green, 0))
+
+
+// =====================================================
+
+eq = inRange ? strategy.equity : na
+var float peak  = na
+var float maxDD = na
+if inRange
+    peak  := na(peak) ? eq : math.max(peak, eq)
+    currDD = eq - peak
+    maxDD := na(maxDD) ? currDD : math.min(maxDD, currDD)
+else
+    peak  := na
+    maxDD := na
+
+plot(eq,       "Equity (USD)",        format=format.price, linewidth=2)
+plot(maxDD,    "Max Drawdown (USD)",  format=format.price, linewidth=2)
+hline(100000,  "Initial 100k",        linestyle=hline.style_dotted)
